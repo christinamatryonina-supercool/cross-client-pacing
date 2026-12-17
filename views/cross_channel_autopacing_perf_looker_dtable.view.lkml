@@ -1,6 +1,6 @@
 view: cross_channel_autopacing_perf_looker_dtable {
   # TODO: keep the sql_table_name line from your existing view if it differs.
-  sql_table_name: DWH.DBO."Cross_Channel_Autopacing_Perf_Looker_dtable" ;;
+  sql_table_name: DWH.DBO."AllClients_CrossChannel_LookerExecutiveReport_dtable" ;;
 
   # ---------------------------------------------------------------- keys
   dimension: pk {
@@ -37,6 +37,12 @@ view: cross_channel_autopacing_perf_looker_dtable {
   }
   dimension: client_id   { group_label: "Client" sql: ${TABLE}.client_id ;; }
   dimension: client_name { group_label: "Client" sql: ${TABLE}.client_name ;; }
+  dimension: client_name_mapped {
+    group_label: "Client"
+    label: "Client (mapped)"
+    description: "Owner client from AllClients_CrossChannel_LookerExecutiveReport_accountdim; raw client name when the account is not mapped yet."
+    sql: COALESCE(${allclients_crosschannel_lookerexecutivereport_accountdim.client_name}, TRIM(${TABLE}.client_name)) ;;
+  }
   dimension: account_id  { group_label: "Account" sql: ${TABLE}.account_id ;; }
   dimension: account_name { group_label: "Account" sql: ${TABLE}.account_name ;; }
   dimension: campaign_id { group_label: "Campaign" sql: ${TABLE}.campaign_id ;; }
@@ -106,6 +112,48 @@ view: cross_channel_autopacing_perf_looker_dtable {
     type: number
     sql: ${clicks} / NULLIF(${impressions}, 0) ;;
     value_format_name: percent_2
+  }
+
+  # ---------------------------------------------------------------- spend by account status (DTB-162)
+  measure: cost_pre_existing {
+    group_label: "Account status"
+    label: "Spend (Pre-existing accounts)"
+    type: sum
+    sql: ${TABLE}.cost_usd ;;
+    filters: [allclients_crosschannel_lookerexecutivereport_accountdim.account_source: "Pre-existing"]
+    value_format_name: usd_0
+  }
+  measure: cost_added {
+    group_label: "Account status"
+    label: "Spend (Added accounts)"
+    type: sum
+    sql: ${TABLE}.cost_usd ;;
+    filters: [allclients_crosschannel_lookerexecutivereport_accountdim.account_source: "Added"]
+    value_format_name: usd_0
+  }
+  measure: cost_check_status {
+    group_label: "Account status"
+    label: "Spend (accounts to check)"
+    description: "Accounts in the dashboard data that are not in the DTB-138 audit inventory."
+    type: sum
+    sql: ${TABLE}.cost_usd ;;
+    filters: [allclients_crosschannel_lookerexecutivereport_accountdim.account_source: "Check Status"]
+    value_format_name: usd_0
+  }
+  measure: cost_not_mapped {
+    group_label: "Account status"
+    label: "Spend (accounts not mapped)"
+    type: sum
+    sql: ${TABLE}.cost_usd ;;
+    filters: [allclients_crosschannel_lookerexecutivereport_accountdim.account_source: "Not mapped"]
+    value_format_name: usd_0
+  }
+  measure: cost_added_share {
+    group_label: "Account status"
+    label: "Added Spend Share"
+    type: number
+    sql: ${cost_added} / NULLIF(${cost}, 0) ;;
+    value_format_name: percent_1
   }
 
   # ---------------------------------------------------------------- search impression share

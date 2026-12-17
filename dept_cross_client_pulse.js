@@ -20,7 +20,17 @@ import { svg } from 'https://www.gstatic.com/looker-data-apps/vendor/lit/3.3.1/l
 const MODEL = 'cross-client-pacing';
 const EXPLORE = 'cross_channel_autopacing_perf_looker_dtable';
 const V = EXPLORE + '.';
-const F = (name) => V + name;
+const F = (name) => (name.includes('.') ? name : V + name);
+const ACCT = 'allclients_crosschannel_lookerexecutivereport_accountdim.';
+const CLI = 'allclients_crosschannel_lookerexecutivereport_clientdim.';
+
+// "Show as": which client label the app groups and filters by.
+const SHOW_AS = [
+  { id: 'name', label: 'Client database name', field: F('client_name_mapped') },
+  { id: 'legal', label: 'Client legal name', field: CLI + 'client_legal_name_display' },
+  { id: 'group', label: 'Client group', field: CLI + 'client_group' },
+];
+const ACCOUNT_TYPES = ['Pre-existing', 'Added', 'Check Status', 'Not mapped'];
 
 const PRESETS = [
   { id: '7d', label: '7D' },
@@ -163,6 +173,8 @@ class DeptCrossClientPulse extends DataApp {
     compare: { state: true },
     platform: { state: true },
     client: { state: true },
+    showAs: { state: true },
+    accountType: { state: true },
     data: { state: true },
     busy: { state: true },
     err: { state: true },
@@ -179,6 +191,8 @@ class DeptCrossClientPulse extends DataApp {
     this.compare = 'prev';
     this.platform = '';
     this.client = '';
+    this.showAs = 'name';
+    this.accountType = '';
     this.data = {};
     this.busy = {};
     this.err = null;
@@ -205,12 +219,33 @@ class DeptCrossClientPulse extends DataApp {
   }
 
   get period() { return periodFor(this.preset); }
+
+  _setShowAs(id) {
+    // Labels differ per mode, so a selected client would no longer match.
+    this.showAs = id;
+    this.client = '';
+    this._loadOptions();
+    this._load();
+  }
+
+  _pickClient(v) {
+    const val = String(v || '').trim();
+    if (!val) { if (this.client) this._set({ client: '' }); return; }
+    // Accept an exact option (case-insensitive) or the single option that contains the text.
+    const lc = val.toLowerCase();
+    const exact = this.clientOptions.find((o) => o.toLowerCase() === lc);
+    const partial = this.clientOptions.filter((o) => o.toLowerCase().includes(lc));
+    const pick = exact || (partial.length === 1 ? partial[0] : null);
+    if (pick && pick !== this.client) this._set({ client: pick });
+  }
+  get clientField() { return (SHOW_AS.find((x) => x.id === this.showAs) || SHOW_AS[0]).field; }
   get prior() { return comparisonFor(this.period, this.compare); }
 
   _baseFilters(extra = {}) {
     const f = { [F('include_in_totals')]: 'Yes' };
     if (this.platform) f[F('platform')] = escFilter(this.platform);
-    if (this.client) f[F('client_name')] = escFilter(this.client);
+    if (this.client) f[this.clientField] = escFilter(this.client);
+    if (this.accountType) f[ACCT + 'account_source'] = escFilter(this.accountType);
     return { ...f, ...extra };
   }
 
@@ -230,10 +265,10 @@ class DeptCrossClientPulse extends DataApp {
       const since = rangeFilter({ start: addDays(d0(new Date()), -400), end: d0(new Date()) });
       const [plats, clients] = await Promise.all([
         this._q(['platform', 'cost'], { [F('report_date')]: since, [F('include_in_totals')]: 'Yes' }, ['cost desc'], 100),
-        this._q(['client_name', 'cost'], { [F('report_date')]: since, [F('include_in_totals')]: 'Yes' }, ['cost desc'], 1000),
+        this._q([this.clientField, 'cost'], { [F('report_date')]: since, [F('include_in_totals')]: 'Yes' }, ['cost desc'], 1000),
       ]);
       this.platformOptions = plats.map((r) => str(r[F('platform')])).filter(Boolean);
-      this.clientOptions = clients.map((r) => str(r[F('client_name')])).filter(Boolean);
+      this.clientOptions = clients.map((r) => str(r[this.clientField])).filter(Boolean);
     } catch (e) {
       // options are a convenience; the main load reports errors
     }
@@ -325,7 +360,7 @@ class DeptCrossClientPulse extends DataApp {
       this._kpis(),
       this._trend('cost'),
       this._byDim('platform', ['clicks', 'impressions'], 50),
-      this._byDim('client_name', [], 1000),
+      this._byDim(this.clientField, [], 1000),
     ]);
     const movers = clients
       .map((c) => ({ ...c, abs: (c.cost || 0) - (c.prev || 0) }))
@@ -338,9 +373,9 @@ class DeptCrossClientPulse extends DataApp {
   async _loadClients() {
     const cur = this.period;
     const [rows, mixRaw] = await Promise.all([
-      this._byDim('client_name', ['clicks', 'impressions', 'platforms_count', 'accounts_count', 'cpc', 'ctr'], 1000),
+      this._byDim(this.clientField, ['clicks', 'impressions', 'platforms_count', 'accounts_count', 'cpc', 'ctr'], 1000),
       this._q(
-        [F('client_name'), F('platform'), F('cost')],
+        [this.clientField, F('platform'), F('cost')],
         this._baseFilters({ [F('report_date')]: rangeFilter(cur) }),
         ['cost desc'],
         5000,
@@ -359,7 +394,7 @@ class DeptCrossClientPulse extends DataApp {
       const row = { 'm.client': name };
       for (const p of plats) row['m.' + p.replace(/\s+/g, '_')] = 0;
       for (const r of mixRaw) {
-        if (str(r[F('client_name')]) === name) row['m.' + str(r[F('platform')]).replace(/\s+/g, '_')] += num(r[F('cost')]) || 0;
+        if (str(r[this.clientField]) === name) row['m.' + str(r[F('platform')]).replace(/\s+/g, '_')] += num(r[F('cost')]) || 0;
       }
       return row;
     });
@@ -384,7 +419,7 @@ class DeptCrossClientPulse extends DataApp {
         this._baseFilters({ [F('report_date')]: rangeFilter(this.prior), [F('is_eligible_impressions')]: '>0' }),
       ),
       this._q(
-        [F('client_name'), F('cost'), F('search_impression_share'), F('search_lost_is_budget'), F('search_lost_is_rank')],
+        [this.clientField, F('cost'), F('search_impression_share'), F('search_lost_is_budget'), F('search_lost_is_rank')],
         this._baseFilters({ [F('report_date')]: rangeFilter(cur), [F('is_eligible_impressions')]: '>0' }),
         ['cost desc'],
         10,
@@ -405,7 +440,7 @@ class DeptCrossClientPulse extends DataApp {
       rank: num(rows[0][F('search_lost_is_rank')]),
     } : {};
     const isByClient = isClients.map((r) => ({
-      'i.client': str(r[F('client_name')]),
+      'i.client': str(r[this.clientField]),
       'i.captured': num(r[F('search_impression_share')]) || 0,
       'i.lost_to_budget': num(r[F('search_lost_is_budget')]) || 0,
       'i.lost_to_rank': num(r[F('search_lost_is_rank')]) || 0,
@@ -525,10 +560,26 @@ class DeptCrossClientPulse extends DataApp {
             </select>
           </label>
           <label class="pick">
+            <span>Show as</span>
+            <select @change=${(e) => this._setShowAs(e.target.value)} .value=${this.showAs}>
+              ${SHOW_AS.map((o) => html`<option value=${o.id} ?selected=${o.id === this.showAs}>${o.label}</option>`)}
+            </select>
+          </label>
+          <label class="pick search">
             <span>Client</span>
-            <select @change=${(e) => this._set({ client: e.target.value })} .value=${this.client}>
-              <option value="">All clients</option>
-              ${this.clientOptions.map((o) => html`<option value=${o} ?selected=${o === this.client}>${o}</option>`)}
+            <input type="search" list="pulse-clients" placeholder="Type to search…" autocomplete="off"
+              .value=${this.client}
+              @change=${(e) => this._pickClient(e.target.value)}
+              @search=${(e) => { if (!e.target.value) this._pickClient(''); }} />
+            <datalist id="pulse-clients">
+              ${this.clientOptions.map((o) => html`<option value=${o}></option>`)}
+            </datalist>
+          </label>
+          <label class="pick">
+            <span>Accounts</span>
+            <select @change=${(e) => this._set({ accountType: e.target.value })} .value=${this.accountType}>
+              <option value="">All accounts</option>
+              ${ACCOUNT_TYPES.map((o) => html`<option value=${o} ?selected=${o === this.accountType}>${o}</option>`)}
             </select>
           </label>
           <div class="range">
@@ -765,7 +816,8 @@ class DeptCrossClientPulse extends DataApp {
         <div class="card">
           <div class="card-head"><h3>Channel split</h3></div>
           ${d ? this._chart('donut', d.channels.map((c) => ({ 'c.channel': c.key, 'c.spend': c.cost })),
-              { colors: [INK, ORANGE, '#7B5BE3', '#2FB5BA', '#E7A33E', GREY], height: '320px', legend: true }) : this._skeleton(320)}
+              { colors: [INK, ORANGE, '#7B5BE3', '#2FB5BA', '#E7A33E', GREY], height: '320px', legend: true,
+                centerText: fmtMoney(d.channels.reduce((s, c) => s + (c.cost || 0), 0)), centerLabel: 'Spend' }) : this._skeleton(320)}
         </div>
       </div>
       <div class="grid g-1-2">
@@ -918,6 +970,12 @@ function chartOptions(o) {
     chart: { backgroundColor: 'transparent', style: { fontFamily: font }, spacing: [8, 4, 4, 4] },
     title: { text: null },
     credits: { enabled: false },
+    // Our own donut centre label: compact money, small enough to fit the hole,
+    // and passed on every render so it follows the filters.
+    ...(o.centerText ? { subtitle: {
+      text: `<span style="font-size:20px;font-weight:600;color:#111;fill:#111">${o.centerText}</span><br/><span style="font-size:11px;color:#8A857F;fill:#8A857F">${o.centerLabel || ''}</span>`,
+      align: 'center', verticalAlign: 'middle', floating: true, useHTML: false, zIndex: 1, y: 26,
+    } } : {}),
     legend: o.legend
       ? { enabled: true, align: 'left', verticalAlign: 'top', itemStyle: { fontWeight: '600', color: '#444', fontSize: '12px' }, symbolRadius: 3 }
       : { enabled: false },
@@ -970,6 +1028,7 @@ const STYLES_CSS = `
   .pick { display: inline-flex; align-items: center; gap: 8px; background: #fff; border: 1px solid var(--line); border-radius: 999px; padding: 3px 6px 3px 14px; font-size: 12px; }
   .pick span { color: var(--muted); font-weight: 600; }
   .pick select { border: 0; background: transparent; font: inherit; font-weight: 600; padding: 4px 6px; max-width: 220px; outline: none; }
+  .pick input { border: 0; background: transparent; font: inherit; font-weight: 600; padding: 4px 6px; width: 200px; outline: none; }
   .range { margin-left: auto; display: flex; flex-direction: column; align-items: flex-end; font-size: 12px; line-height: 1.3; }
   .range span { color: var(--muted); }
 
@@ -1068,7 +1127,7 @@ const STYLES_CSS = `
   /* tables */
   .tbl-wrap { overflow: auto; max-height: 560px; border-radius: 12px; }
   .tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
-  .tbl th { position: sticky; top: 0; background: var(--card); font-size: 11px; text-transform: uppercase; letter-spacing: .1em; color: var(--muted); font-weight: 700; padding: 10px; border-bottom: 1px solid var(--line); cursor: pointer; white-space: nowrap; z-index: 1; }
+  .tbl th { position: sticky; top: 0; background: var(--card); font-size: 11px; text-transform: uppercase; letter-spacing: .1em; color: var(--muted); font-weight: 700; padding: 10px; border-bottom: 1px solid var(--line); cursor: pointer; white-space: nowrap; z-index: 3; }
   .tbl th.sorted { color: var(--orange); }
   .tbl td { padding: 11px 10px; border-bottom: 1px solid #EEECE8; white-space: nowrap; }
   .tbl.compact td { padding: 8px 10px; }
