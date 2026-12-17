@@ -162,6 +162,22 @@ const periodDays = (p) => Math.round((p.end - p.start) / DAY);
 const escFilter = (s) =>
   String(s).replace(/\^/g, '^^').replace(/,/g, '^,').replace(/"/g, '^"').replace(/%/g, '^%').replace(/_/g, '^_').replace(/^-/, '^-');
 
+// CSV export: a blob download (needs use_downloads in the LookML extension manifest).
+function downloadCsv(filename, header, rows) {
+  const esc = (v) => {
+    if (v == null) return '';
+    const t = String(v);
+    return /[",\r\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t;
+  };
+  const text = [header, ...rows].map((r) => r.map(esc).join(',')).join('\r\n');
+  const url = URL.createObjectURL(new Blob(['﻿' + text], { type: 'text/csv;charset=utf-8' }));
+  const a = document.createElement('a');
+  a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+const round = (n, d = 2) => (n == null ? null : Math.round(n * 10 ** d) / 10 ** d);
+
 const KPI_FIELDS = ['cost', 'impressions', 'clicks', 'cpc', 'cpm', 'ctr', 'clients_count', 'platforms_count', 'accounts_count', 'campaigns_count'].map(F);
 
 // =====================================================================
@@ -617,6 +633,15 @@ class DeptCrossClientPulse extends DataApp {
     </div>`;
   }
 
+  _csvName(what) {
+    const p = this.period;
+    return `cross_client_pulse_${what}_${ymd(p.start)}_${ymd(addDays(p.end, -1))}.csv`;
+  }
+
+  _csvBtn(onClick) {
+    return html`<button class="btn-csv" title="Download as .csv" @click=${(e) => { e.stopPropagation(); onClick(); }}>⤓ CSV</button>`;
+  }
+
   _skeleton(h = 120) { return html`<div class="sk" style="height:${h}px"></div>`; }
 
   _deltaChip(d, polarity = 'neutral') {
@@ -755,9 +780,18 @@ class DeptCrossClientPulse extends DataApp {
         ${d ? this._chart('bar', d.mix, { colors, height: '380px', stacking: 'percent', legend: true, format: 'usd' }) : this._skeleton(380)}
       </div>
       <div class="card">
-        <div class="card-head"><h3>Client leaderboard</h3><span class="sub">click a column to sort · click a row to focus the app on that client</span></div>
+        <div class="card-head"><h3>Client leaderboard</h3><span class="head-r"><span class="sub">click a column to sort · click a row to focus the app on that client</span>
+          ${d ? this._csvBtn(() => this._clientsCsv(d)) : nothing}</span></div>
         ${d ? this._clientTable(d) : this._skeleton(420)}
       </div>`;
+  }
+
+  _clientsCsv(d) {
+    const label = (SHOW_AS.find((x) => x.id === this.showAs) || SHOW_AS[0]).label;
+    downloadCsv(this._csvName('clients'),
+      [label, 'Spend', this.compare === 'yoy' ? 'Spend last year' : 'Spend previous period', 'Change %', 'Share %', 'Platforms', 'Accounts', 'Impressions', 'Clicks', 'CPC', 'CTR %'],
+      d.rows.map((r) => [r.key, round(r.cost), round(r.prev), round(delta(r.cost, r.prev) == null ? null : delta(r.cost, r.prev) * 100, 1),
+        round(d.total ? (r.cost || 0) / d.total * 100 : null, 2), r.platforms_count, r.accounts_count, r.impressions, r.clicks, round(r.cpc), round(r.ctr == null ? null : r.ctr * 100, 2)]));
   }
 
   _stat(label, value, accent = false) {
@@ -810,7 +844,9 @@ class DeptCrossClientPulse extends DataApp {
       </div>
       <div class="grid g-2-1">
         <div class="card">
-          <div class="card-head"><h3>Spend by platform over time</h3></div>
+          <div class="card-head"><h3>Spend by platform over time</h3>${d ? this._csvBtn(() => downloadCsv(this._csvName('platforms'),
+            ['Platform', 'Spend', this.compare === 'yoy' ? 'Spend last year' : 'Spend previous period', 'Impressions', 'Clicks', 'CPC', 'CPM', 'CTR %', 'Clients', 'Accounts'],
+            d.plats.map((p) => [p.key, round(p.cost), round(p.prev), p.impressions, p.clicks, round(p.cpc), round(p.cpm), round(p.ctr == null ? null : p.ctr * 100, 2), p.clients_count, p.accounts_count]))) : nothing}</div>
           ${d ? this._chart('column', d.stack, { colors, height: '320px', stacking: 'normal', legend: true }) : this._skeleton(320)}
         </div>
         <div class="card">
@@ -894,17 +930,22 @@ class DeptCrossClientPulse extends DataApp {
 
       <div class="grid g-1-1">
         <div class="card">
-          <div class="card-head"><h3>Freshness</h3><span class="sub">latest date with data</span></div>
+          <div class="card-head"><h3>Freshness</h3><span class="head-r"><span class="sub">latest date with data</span>${d ? this._csvBtn(() => downloadCsv(this._csvName('freshness'),
+            ['Platform', 'Source', 'Latest date', 'Days since last data', 'Accounts', 'Spend (all sources)'],
+            d.fresh.map((r) => [r.platform, r.source, r.last, r.lag, r.accounts, round(r.cost)]))) : nothing}</span></div>
           ${d ? this._freshTable(d.fresh) : this._skeleton(260)}
         </div>
         <div class="card">
-          <div class="card-head"><h3>Dataset size per publisher</h3><span class="sub">selected period · all sources</span></div>
+          <div class="card-head"><h3>Dataset size per publisher</h3><span class="head-r"><span class="sub">selected period · all sources</span>${d ? this._csvBtn(() => downloadCsv(this._csvName('dataset_size'),
+            ['Platform', 'Rows', 'Clients', 'Accounts', 'Campaigns', 'Days with data', 'Spend (all sources)'],
+            d.size.map((r) => [r.platform, r.rows, r.clients, r.accounts, r.campaigns, r.days, round(r.cost)]))) : nothing}</span></div>
           ${d ? this._sizeTable(d.size) : this._skeleton(260)}
         </div>
       </div>
 
       <div class="card">
-        <div class="card-head"><h3>Accounts spending without a client mapping</h3><span class="sub">fix in BarCloud / client roster</span></div>
+        <div class="card-head"><h3>Accounts spending without a client mapping</h3><span class="head-r"><span class="sub">fix in BarCloud / client roster</span>${d && d.unmapped.length ? this._csvBtn(() => downloadCsv(this._csvName('unmapped_accounts'),
+            ['Platform', 'Account', 'Account ID', 'Spend'], d.unmapped.map((u) => [u.platform, u.name, u.id, round(u.cost)]))) : nothing}</span></div>
         ${d ? (d.unmapped.length ? html`<div class="tbl-wrap"><table class="tbl">
             <thead><tr><th class="t">Platform</th><th class="t">Account</th><th class="t">ID</th><th class="n">Spend</th></tr></thead>
             <tbody>${d.unmapped.map((u) => html`<tr><td class="t"><i class="sw" style="background:${platformColor(u.platform)}"></i>${u.platform}</td>
@@ -970,12 +1011,8 @@ function chartOptions(o) {
     chart: { backgroundColor: 'transparent', style: { fontFamily: font }, spacing: [8, 4, 4, 4] },
     title: { text: null },
     credits: { enabled: false },
-    // Our own donut centre label: compact money, small enough to fit the hole,
-    // and passed on every render so it follows the filters.
-    ...(o.centerText ? { subtitle: {
-      text: `<span style="font-size:20px;font-weight:600;color:#111;fill:#111">${o.centerText}</span><br/><span style="font-size:11px;color:#8A857F;fill:#8A857F">${o.centerLabel || ''}</span>`,
-      align: 'center', verticalAlign: 'middle', floating: true, useHTML: false, zIndex: 1, y: 26,
-    } } : {}),
+    // Donut centre label: drawn below, after the options object.
+
     legend: o.legend
       ? { enabled: true, align: 'left', verticalAlign: 'top', itemStyle: { fontWeight: '600', color: '#444', fontSize: '12px' }, symbolRadius: 3 }
       : { enabled: false },
@@ -990,6 +1027,24 @@ function chartOptions(o) {
       pie: { borderWidth: 2, borderColor: '#fff', innerSize: '62%', dataLabels: { enabled: false }, showInLegend: true },
     },
   };
+  if (o.centerText) {
+    // Our own label at the real centre of the ring (the plot area sits below the legend, so the
+    // chart-centred subtitle ends up high). Redrawn on every render, so it follows the filters.
+    opts.subtitle = { text: '' };
+    opts.chart.events = {
+      render() {
+        const s = this.series && this.series[0];
+        if (!s || !s.center) return;
+        (this.__ctr || []).forEach((e) => e.destroy());
+        const x = this.plotLeft + s.center[0], y = this.plotTop + s.center[1];
+        const big = this.renderer.text(o.centerText, x, y - 1).attr({ align: 'center', zIndex: 6 })
+          .css({ fontSize: '20px', fontWeight: '600', color: '#111' }).add();
+        const small = this.renderer.text(o.centerLabel || '', x, y + 15).attr({ align: 'center', zIndex: 6 })
+          .css({ fontSize: '11px', color: '#8A857F' }).add();
+        this.__ctr = [big, small];
+      },
+    };
+  }
   return opts;
 }
 
@@ -1072,6 +1127,9 @@ const STYLES_CSS = `
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 22px; padding: 20px 22px; margin-bottom: 16px; position: relative; }
   .grid > .card { margin-bottom: 0; }
   .card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
+  .head-r { display: inline-flex; align-items: center; gap: 10px; }
+  .btn-csv { border: 1px solid var(--line); background: #fff; color: #333; padding: 4px 10px; border-radius: 999px; font-size: 11px; font-weight: 700; cursor: pointer; }
+  .btn-csv:hover { border-color: var(--orange); color: var(--orange); }
   .card-head h3 { margin: 0; font-size: 15px; font-weight: 800; letter-spacing: -.01em; }
   .sub { font-size: 12px; color: var(--muted); }
   .legend { font-size: 12px; color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }
