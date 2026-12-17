@@ -150,8 +150,13 @@ function periodFor(preset, today = d0(new Date())) {
     default: return { start: addDays(end, -30), end };
   }
 }
+// Same day and month one year earlier (Feb 29 becomes Feb 28).
+function lastYear(d) {
+  const y = d.getFullYear() - 1, m = d.getMonth();
+  return new Date(y, m, Math.min(d.getDate(), new Date(y, m + 1, 0).getDate()));
+}
 function comparisonFor(p, mode) {
-  if (mode === 'yoy') return { start: addDays(p.start, -364), end: addDays(p.end, -364) }; // weekday-aligned
+  if (mode === 'yoy') return { start: lastYear(p.start), end: lastYear(p.end) }; // same calendar dates
   const len = Math.round((p.end - p.start) / DAY);
   return { start: addDays(p.start, -len), end: p.start };
 }
